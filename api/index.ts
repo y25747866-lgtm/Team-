@@ -1,4 +1,3 @@
-import "dotenv/config";
 import { publicPlatformScript } from "../server/_core/publicConfig";
 
 type VercelRequest = { method?: string; url?: string };

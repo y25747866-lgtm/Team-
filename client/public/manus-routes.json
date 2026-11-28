@@ -1,0 +1,60 @@
+{
+  "routes": [
+    {
+      "path": "/",
+      "title": "Dashboard"
+    },
+    {
+      "path": "/login",
+      "title": "Secure Login"
+    },
+    {
+      "path": "/attendance",
+      "title": "Attendance"
+    },
+    {
+      "path": "/schedule",
+      "title": "Work Schedule"
+    },
+    {
+      "path": "/tasks",
+      "title": "Task Management"
+    },
+    {
+      "path": "/tasks/:id",
+      "title": "Task Details"
+    },
+    {
+      "path": "/reports/daily",
+      "title": "Daily Work Report"
+    },
+    {
+      "path": "/leave",
+      "title": "Leave Management"
+    },
+    {
+      "path": "/announcements",
+      "title": "Announcements"
+    },
+    {
+      "path": "/team",
+      "title": "Team Management"
+    },
+    {
+      "path": "/performance",
+      "title": "Performance Reports"
+    },
+    {
+      "path": "/settings",
+      "title": "Settings"
+    },
+    {
+      "path": "/activity",
+      "title": "Activity and Audit Log"
+    },
+    {
+      "path": "/ceo-control",
+      "title": "CEO Control"
+    }
+  ]
+}

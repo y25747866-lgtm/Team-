@@ -3,6 +3,8 @@
   "outputDirectory": "dist/public",
   "framework": null,
   "routes": [
+    { "src": "/api/health", "dest": "/api/health.ts" },
+    { "src": "/api/platform/config\\.js", "dest": "/api/platform/config.js.ts" },
     { "src": "/api/(.*)", "dest": "/api/index.ts" },
     { "handle": "filesystem" },
     { "src": "/(.*)", "dest": "/index.html" }

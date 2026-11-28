@@ -5,7 +5,7 @@ import { registerOAuthRoutes } from "./oauth";
 import { publicPlatformScript } from "./publicConfig";
 import { appRouter } from "../routers";
 import { createContext } from "./context";
-import { serveStatic, setupVite } from "./vite";
+import { serveStatic } from "./static";
 
 export async function createApp(server?: Server): Promise<Express> {
   const app = express();
@@ -26,6 +26,7 @@ export async function createApp(server?: Server): Promise<Express> {
 
   if (process.env.NODE_ENV === "development") {
     if (!server) throw new Error("A development HTTP server is required for Vite middleware");
+    const { setupVite } = await import("./vite");
     await setupVite(app, server);
   } else {
     serveStatic(app);

@@ -1,5 +1,5 @@
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
-import { sdk, type AuthenticatedUser } from "./sdk";
+import type { AuthenticatedUser } from "./sdk";
 import { authenticateSupabaseRequest } from "./supabaseAuth";
 
 export type TrpcContext = {
@@ -16,9 +16,6 @@ export async function createContext(
   try {
     const supabase = await authenticateSupabaseRequest(opts.req);
     if (supabase) {
-      // The legacy operational adapter still expects a numeric user id. The
-      // profile remains the source of truth for authentication and roles; the
-      // numeric compatibility value is intentionally not used to provision data.
       user = {
         id: 0,
         openId: supabase.profile.id,
@@ -33,11 +30,10 @@ export async function createContext(
         lastSignedIn: new Date(),
         sessionIssuedAt: new Date(),
       } as AuthenticatedUser;
-    } else {
-      user = await sdk.authenticateRequest(opts.req);
     }
   } catch (error) {
-    // Authentication is optional for public procedures.
+    // Authentication is optional for public procedures. Invalid Supabase
+    // credentials never fall through to a second authentication provider.
     user = null;
   }
 

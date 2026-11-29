@@ -10,6 +10,14 @@ import "./index.css";
 
 const queryClient = new QueryClient();
 
+// Keep the server-authenticated tRPC queries in sync with Supabase email callbacks.
+// Supabase may finish processing the magic-link URL after the first auth.me request.
+getSupabaseClient().auth.onAuthStateChange((event, session) => {
+  if (event === "INITIAL_SESSION" || event === "SIGNED_IN" || event === "SIGNED_OUT" || event === "TOKEN_REFRESHED" || session) {
+    void queryClient.invalidateQueries();
+  }
+});
+
 const redirectToLoginIfUnauthorized = (error: unknown) => {
   if (!(error instanceof TRPCClientError)) return;
   if (typeof window === "undefined") return;

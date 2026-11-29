@@ -10,6 +10,14 @@ import "./index.css";
 
 const queryClient = new QueryClient();
 
+// Revalidate server auth queries after Supabase processes an email callback
+// in the current tab or a newly opened browser tab.
+getSupabaseClient().auth.onAuthStateChange((event) => {
+  if (["INITIAL_SESSION", "SIGNED_IN", "SIGNED_OUT", "TOKEN_REFRESHED", "USER_UPDATED"].includes(event)) {
+    void queryClient.invalidateQueries();
+  }
+});
+
 const redirectToLoginIfUnauthorized = (error: unknown) => {
   if (!(error instanceof TRPCClientError)) return;
   if (typeof window === "undefined") return;

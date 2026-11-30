@@ -271,8 +271,8 @@ var EXCHANGE_TOKEN_PATH = `/webdev.v1.WebDevAuthPublicService/ExchangeToken`;
 var GET_USER_INFO_PATH = `/webdev.v1.WebDevAuthPublicService/GetUserInfo`;
 var GET_USER_INFO_WITH_JWT_PATH = `/webdev.v1.WebDevAuthPublicService/GetUserInfoWithJwt`;
 var OAuthService = class {
-  constructor(client) {
-    this.client = client;
+  constructor(client2) {
+    this.client = client2;
     console.log("[OAuth] Initialized with baseURL:", ENV.oAuthServerUrl);
     if (!ENV.oAuthServerUrl) {
       console.error(
@@ -313,8 +313,8 @@ var createOAuthHttpClient = () => axios.create({
 var SDKServer = class {
   client;
   oauthService;
-  constructor(client = createOAuthHttpClient()) {
-    this.client = client;
+  constructor(client2 = createOAuthHttpClient()) {
+    this.client = client2;
     this.oauthService = new OAuthService(this.client);
   }
   deriveLoginMethod(platforms, fallback) {
@@ -737,56 +737,8 @@ var systemRouter = router({
 
 // server/ops.ts
 import { z as z2 } from "zod";
-import { and as and2, desc, eq as eq2, inArray } from "drizzle-orm";
 import { TRPCError as TRPCError3 } from "@trpc/server";
-
-// server/storage.ts
-function getForgeConfig() {
-  const forgeUrl = ENV.forgeApiUrl;
-  const forgeKey = ENV.forgeApiKey;
-  if (!forgeUrl || !forgeKey) {
-    throw new Error(
-      "Storage config missing: set MANUS_API_URL and MANUS_API_KEY"
-    );
-  }
-  return { forgeUrl: forgeUrl.replace(/\/+$/, ""), forgeKey };
-}
-function normalizeKey(relKey) {
-  return relKey.replace(/^\/+/, "");
-}
-function appendHashSuffix(relKey) {
-  const hash = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
-  const lastDot = relKey.lastIndexOf(".");
-  if (lastDot === -1) return `${relKey}_${hash}`;
-  return `${relKey.slice(0, lastDot)}_${hash}${relKey.slice(lastDot)}`;
-}
-async function storagePut(relKey, data, contentType = "application/octet-stream") {
-  const { forgeUrl, forgeKey } = getForgeConfig();
-  const key = appendHashSuffix(normalizeKey(relKey));
-  const presignUrl = new URL("v1/storage/presign/put", forgeUrl + "/");
-  presignUrl.searchParams.set("path", key);
-  const presignResp = await fetch(presignUrl, {
-    headers: { Authorization: `Bearer ${forgeKey}` }
-  });
-  if (!presignResp.ok) {
-    const msg = await presignResp.text().catch(() => presignResp.statusText);
-    throw new Error(`Storage presign failed (${presignResp.status}): ${msg}`);
-  }
-  const { url: s3Url } = await presignResp.json();
-  if (!s3Url) throw new Error("Forge returned empty presign URL");
-  const blob = typeof data === "string" ? new Blob([data], { type: contentType }) : new Blob([data], { type: contentType });
-  const uploadResp = await fetch(s3Url, {
-    method: "PUT",
-    headers: { "Content-Type": contentType },
-    body: blob
-  });
-  if (!uploadResp.ok) {
-    throw new Error(`Storage upload to S3 failed (${uploadResp.status})`);
-  }
-  return { key, url: `/manus-storage/${key}` };
-}
-
-// server/ops.ts
+var BUCKET = "team-evidence";
 var defaultPolicy = {
   timezone: "Asia/Dhaka",
   checkInOpen: "13:45",
@@ -801,243 +753,343 @@ var defaultPolicy = {
   activated: false
 };
 var todayDhaka = (date = /* @__PURE__ */ new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
-var dhakaParts = (date = /* @__PURE__ */ new Date()) => {
-  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Dhaka", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(date);
-  return Object.fromEntries(parts.map((p) => [p.type, p.value]));
-};
-var toMinutes = (value) => {
-  const [h, m] = value.split(":").map(Number);
-  return h * 60 + m;
-};
-var policyFor = async (db) => {
-  const row = (await db.select().from(systemSettings).where(eq2(systemSettings.key, "operations")).limit(1))[0];
-  if (!row) return defaultPolicy;
-  try {
-    return { ...defaultPolicy, ...JSON.parse(row.value) };
-  } catch {
-    return defaultPolicy;
-  }
-};
-var audit = async (db, actor, action, entityType, entityId, details) => {
-  await db.insert(auditEvents).values({ actorId: actor.id, actorName: actor.name || "NexoraOS user", action, entityType, entityId: entityId ?? null, details: details ?? null });
-};
-var database = async () => {
-  const db = await getDb();
-  if (!db) throw new TRPCError3({ code: "INTERNAL_SERVER_ERROR", message: "Database connection is not available." });
-  return db;
-};
+var d = (v) => v ? new Date(v) : null;
+var taskStatusOut = (s) => ({ completed: "approved", changes_requested: "needs_changes", under_review: "submitted" })[s] ?? s;
+var accountStatusOut = (s) => s === "deactivated" ? "suspended" : s;
+function client(ctx) {
+  if (!ctx.sb) throw new TRPCError3({ code: "UNAUTHORIZED", message: "Please sign in again." });
+  return ctx.sb;
+}
+function fail(error, fallback = "Request failed.") {
+  const message = error?.message || fallback;
+  const lower = message.toLowerCase();
+  let code = "BAD_REQUEST";
+  if (lower.includes("role required") || lower.includes("permission denied") || lower.includes("sign-in required") || lower.includes("cannot approve") || lower.includes("cannot decide") || lower.includes("not authorized")) code = "FORBIDDEN";
+  else if (error?.code === "23505" || lower.includes("already") || lower.includes("duplicate")) code = "CONFLICT";
+  else if (lower.includes("unavailable") || lower.includes("not found") || lower.includes("no open") || lower.includes("not opened") || lower.includes("legal review")) code = "PRECONDITION_FAILED";
+  else if (error?.code && /^(5|XX|08)/.test(error.code)) code = "INTERNAL_SERVER_ERROR";
+  throw new TRPCError3({ code, message });
+}
+async function rpc(sb, name, args = {}) {
+  const { data, error } = await sb.rpc(name, args);
+  if (error) fail(error);
+  return data;
+}
+async function uuidOf(sb, table, seq) {
+  const { data, error } = await sb.from(table).select("id").eq("seq", seq).maybeSingle();
+  if (error) fail(error);
+  if (!data) throw new TRPCError3({ code: "NOT_FOUND", message: "Record not found." });
+  return data.id;
+}
+async function seqOf(sb, table, id) {
+  const { data, error } = await sb.from(table).select("seq").eq("id", id).maybeSingle();
+  if (error) fail(error);
+  return Number(data?.seq ?? 0);
+}
+async function load(sb, table, columns, build) {
+  let q = sb.from(table).select(columns);
+  if (build) q = build(q);
+  const { data, error } = await q;
+  if (error) fail(error);
+  return data ?? [];
+}
+async function policyFor(sb) {
+  const { data } = await sb.from("team_settings").select("value").eq("key", "operations").maybeSingle();
+  const value = data?.value;
+  return value && typeof value === "object" ? { ...defaultPolicy, ...value } : defaultPolicy;
+}
 var opsRouter = router({
   workspace: activeProcedure.query(async ({ ctx }) => {
-    const db = await database();
+    const sb = client(ctx);
     const role = ctx.user.appRole;
     const isLead = role === "ceo" || role === "manager";
-    const visibleUsers = isLead ? await db.select({ id: users.id, name: users.name, email: users.email, appRole: users.appRole, accountStatus: users.accountStatus }).from(users).where(and2(eq2(users.appRole, "employee"), eq2(users.accountStatus, "active"))).limit(100) : [];
-    const ids = isLead ? visibleUsers.map((u) => u.id) : [ctx.user.id];
-    const [attendanceRows, taskRows, reportRows, leaveRows, announcementRows, policy] = await Promise.all([
-      ids.length ? db.select().from(attendance).where(inArray(attendance.userId, ids)).orderBy(desc(attendance.workDate)).limit(120) : Promise.resolve([]),
-      isLead ? db.select().from(tasks).orderBy(desc(tasks.createdAt)).limit(150) : db.select().from(tasks).where(eq2(tasks.assignedTo, ctx.user.id)).orderBy(desc(tasks.createdAt)).limit(100),
-      ids.length ? db.select().from(dailyReports).where(inArray(dailyReports.userId, ids)).orderBy(desc(dailyReports.workDate)).limit(120) : Promise.resolve([]),
-      isLead ? db.select().from(leaveRequests).orderBy(desc(leaveRequests.createdAt)).limit(100) : db.select().from(leaveRequests).where(eq2(leaveRequests.userId, ctx.user.id)).orderBy(desc(leaveRequests.createdAt)).limit(50),
-      db.select().from(announcements).orderBy(desc(announcements.createdAt)).limit(50),
-      policyFor(db)
+    const profiles = await load(sb, "profiles", "id, seq, full_name, email, role, account_status");
+    const pid = new Map(profiles.map((p) => [p.id, Number(p.seq)]));
+    const idOf = (uuid) => uuid ? pid.get(uuid) ?? 0 : 0;
+    const activeEmployees = profiles.filter((p) => p.role === "employee" && p.account_status === "active");
+    const team = isLead ? activeEmployees.slice(0, 100).map((p) => ({ id: Number(p.seq), name: p.full_name, email: p.email, appRole: p.role, accountStatus: p.account_status })) : [];
+    const employeeUuids = isLead ? activeEmployees.map((p) => p.id) : [ctx.profileId];
+    const [attendanceRows, taskRows, reportRows, leaveRows, announcementRows, policy, attachmentRows] = await Promise.all([
+      employeeUuids.length ? load(sb, "attendance", "*", (q) => q.in("employee_id", employeeUuids).order("work_date", { ascending: false }).limit(120)) : Promise.resolve([]),
+      load(sb, "tasks", "*", (q) => q.order("created_at", { ascending: false }).limit(isLead ? 150 : 100)),
+      employeeUuids.length ? load(sb, "daily_reports", "*", (q) => q.in("employee_id", employeeUuids).order("report_date", { ascending: false }).limit(120)) : Promise.resolve([]),
+      load(sb, "leave_requests", "*", (q) => q.order("created_at", { ascending: false }).limit(isLead ? 100 : 50)),
+      load(sb, "announcements", "*", (q) => q.order("created_at", { ascending: false }).limit(50)),
+      policyFor(sb),
+      load(sb, "task_attachments", "*", (q) => q.order("created_at", { ascending: false }).limit(150))
     ]);
-    const files = taskRows.length ? await db.select().from(taskFiles).where(inArray(taskFiles.taskId, taskRows.map((t2) => t2.id))).orderBy(desc(taskFiles.createdAt)).limit(150) : [];
+    const taskSeq = new Map(taskRows.map((t2) => [t2.id, Number(t2.seq)]));
+    const visibleAttachments = attachmentRows.filter((a) => taskSeq.has(a.task_id));
+    const signed = /* @__PURE__ */ new Map();
+    if (visibleAttachments.length) {
+      const { data } = await sb.storage.from(BUCKET).createSignedUrls(visibleAttachments.map((a) => a.storage_path), 3600);
+      for (const item of data ?? []) if (item.path && item.signedUrl) signed.set(item.path, item.signedUrl);
+    }
+    const attendanceOut = attendanceRows.map((a) => ({
+      id: Number(a.seq),
+      userId: idOf(a.employee_id),
+      workDate: a.work_date,
+      status: a.attendance_status,
+      checkInAt: d(a.check_in_at),
+      checkOutAt: d(a.check_out_at),
+      lateExplanation: a.late_explanation ?? null,
+      checkoutStatus: a.checkout_status,
+      createdAt: d(a.created_at),
+      updatedAt: d(a.updated_at)
+    }));
+    const tasksOut = taskRows.map((t2) => ({
+      id: Number(t2.seq),
+      title: t2.title,
+      instructions: t2.instructions ?? t2.description ?? "",
+      assignedTo: idOf(t2.assigned_to),
+      priority: t2.priority,
+      status: taskStatusOut(t2.status),
+      assignmentDate: t2.assignment_date,
+      startDate: t2.start_date ?? null,
+      deadlineAt: d(t2.deadline),
+      expectedResult: t2.expected_result ?? null,
+      acceptanceCriteria: t2.acceptance_criteria ?? null,
+      referencesText: t2.reference_links ?? null,
+      attachmentsText: null,
+      acknowledgedAt: d(t2.acknowledged_at),
+      completionNotes: t2.completion_notes ?? null,
+      reviewNote: t2.review_note ?? null,
+      createdBy: idOf(t2.created_by),
+      createdAt: d(t2.created_at),
+      updatedAt: d(t2.updated_at)
+    }));
+    const reportsOut = reportRows.map((r) => ({
+      id: Number(r.seq),
+      userId: idOf(r.employee_id),
+      workDate: r.report_date,
+      dailyPlan: r.daily_plan ?? "",
+      completed: r.completed_work ?? "",
+      currentWork: r.current_work ?? "",
+      unfinished: r.unfinished_work ?? "",
+      unfinishedReason: r.unfinished_reason ?? "",
+      problems: r.problems ?? "",
+      nextWork: r.next_work ?? "",
+      evidence: r.evidence ?? null,
+      createdAt: d(r.submitted_at),
+      updatedAt: d(r.submitted_at)
+    }));
+    const leaveOut = leaveRows.map((l) => ({
+      id: Number(l.seq),
+      userId: idOf(l.employee_id),
+      startDate: l.start_date,
+      endDate: l.end_date,
+      reason: l.reason ?? null,
+      handover: l.handover ?? null,
+      status: l.approval_status,
+      decisionNote: l.decision_note ?? null,
+      decidedBy: idOf(l.reviewed_by) || null,
+      createdAt: d(l.created_at),
+      updatedAt: d(l.updated_at)
+    }));
+    const announcementsOut = announcementRows.map((a) => ({
+      id: Number(a.seq),
+      title: a.title,
+      body: a.content,
+      kind: a.kind,
+      createdBy: idOf(a.created_by),
+      createdAt: d(a.created_at)
+    }));
+    const filesOut = visibleAttachments.map((a) => ({
+      id: Number(a.seq),
+      taskId: taskSeq.get(a.task_id) ?? 0,
+      uploadedBy: idOf(a.uploader_id),
+      fileName: a.file_name,
+      contentType: a.content_type,
+      storageKey: a.storage_path,
+      stableUrl: signed.get(a.storage_path) ?? "",
+      createdAt: d(a.created_at)
+    }));
+    let activity = [];
+    let invited = [];
+    if (role === "ceo") {
+      const [auditRows, inviteRows] = await Promise.all([
+        load(sb, "audit_logs", "*", (q) => q.order("event_timestamp", { ascending: false }).limit(100)),
+        load(sb, "team_invitations", "*", (q) => q.order("created_at", { ascending: false }).limit(100))
+      ]);
+      const nameOf = new Map(profiles.map((p) => [p.id, p.full_name || p.email || "NexoraOS user"]));
+      activity = auditRows.map((a) => ({
+        id: Number(a.seq),
+        actorId: idOf(a.actor_id),
+        actorName: nameOf.get(a.actor_id) ?? "NexoraOS user",
+        action: a.action,
+        entityType: a.target_type,
+        entityId: null,
+        details: a.metadata && Object.keys(a.metadata).length ? JSON.stringify(a.metadata) : null,
+        createdAt: d(a.event_timestamp)
+      }));
+      const statusByProfile = new Map(profiles.map((p) => [p.id, p.account_status]));
+      invited = inviteRows.map((i) => {
+        let status = i.status === "revoked" ? "removed" : "invited";
+        if (i.status === "accepted" && i.accepted_user_id) {
+          const s = accountStatusOut(statusByProfile.get(i.accepted_user_id) ?? "active");
+          status = s === "active" ? "active" : s === "suspended" ? "suspended" : "invited";
+        }
+        return { id: Number(i.seq), email: i.email, fullName: i.full_name, appRole: i.invited_role, status, userId: idOf(i.accepted_user_id) || null, createdBy: idOf(i.created_by), createdAt: d(i.created_at), updatedAt: d(i.updated_at) };
+      });
+    }
     const today = todayDhaka();
-    const todayAttendance = ids.map((id) => attendanceRows.find((a) => a.userId === id && a.workDate === today)).filter(Boolean);
-    const todayReports = reportRows.filter((r) => r.workDate === today);
-    const auditRows = role === "ceo" ? await db.select().from(auditEvents).orderBy(desc(auditEvents.createdAt)).limit(100) : [];
-    const invited = role === "ceo" ? await db.select().from(teamAccounts).orderBy(desc(teamAccounts.createdAt)).limit(100) : [];
+    const todayAttendance = attendanceOut.filter((a) => a.workDate === today);
     return {
       me: { id: ctx.user.id, name: ctx.user.name, email: ctx.user.email, role },
-      team: visibleUsers,
+      team,
       invited,
-      attendance: attendanceRows,
-      tasks: taskRows,
-      reports: reportRows,
-      leave: leaveRows,
-      announcements: announcementRows,
-      files,
-      activity: auditRows,
+      attendance: attendanceOut,
+      tasks: tasksOut,
+      reports: reportsOut,
+      leave: leaveOut,
+      announcements: announcementsOut,
+      files: filesOut,
+      activity,
       policy,
       today,
       summary: {
-        totalEmployees: visibleUsers.length,
-        checkedIn: todayAttendance.filter((a) => a?.status === "checked_in" || a?.status === "late").length,
-        late: todayAttendance.filter((a) => a?.status === "late").length,
-        checkedOut: todayAttendance.filter((a) => a?.status === "checked_out").length,
-        reports: todayReports.length,
-        assignedToday: taskRows.filter((t2) => t2.assignmentDate === today).length,
-        inProgress: taskRows.filter((t2) => t2.status === "in_progress").length,
-        completed: taskRows.filter((t2) => t2.status === "approved").length,
-        awaiting: taskRows.filter((t2) => t2.status === "submitted").length,
-        blocked: taskRows.filter((t2) => t2.status === "blocked").length,
-        overdue: taskRows.filter((t2) => t2.deadlineAt && new Date(t2.deadlineAt).getTime() < Date.now() && t2.status !== "approved").length,
-        onLeave: leaveRows.filter((l) => l.status === "approved" && l.startDate <= today && l.endDate >= today).length
+        totalEmployees: team.length,
+        checkedIn: todayAttendance.filter((a) => a.status === "checked_in" || a.status === "late").length,
+        late: todayAttendance.filter((a) => a.status === "late").length,
+        checkedOut: todayAttendance.filter((a) => a.status === "checked_out").length,
+        reports: reportsOut.filter((r) => r.workDate === today).length,
+        assignedToday: tasksOut.filter((t2) => t2.assignmentDate === today).length,
+        inProgress: tasksOut.filter((t2) => t2.status === "in_progress").length,
+        completed: tasksOut.filter((t2) => t2.status === "approved").length,
+        awaiting: tasksOut.filter((t2) => t2.status === "submitted").length,
+        blocked: tasksOut.filter((t2) => t2.status === "blocked").length,
+        overdue: tasksOut.filter((t2) => t2.deadlineAt && t2.deadlineAt.getTime() < Date.now() && t2.status !== "approved").length,
+        onLeave: leaveOut.filter((l) => l.status === "approved" && l.startDate <= today && l.endDate >= today).length
       }
     };
   }),
   checkIn: activeProcedure.input(z2.object({ explanation: z2.string().max(2e3).optional() })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const policy = await policyFor(db);
-    const now = /* @__PURE__ */ new Date();
-    const parts = dhakaParts(now);
-    if (!policy.activated || !policy.legalReviewComplete) throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Attendance is unavailable until the proposed schedule has been reviewed under applicable Bangladesh law and activated by the CEO." });
-    if (parts.weekday === "Sun") throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Sunday is configured as a weekly holiday." });
-    const minutes = Number(parts.hour) * 60 + Number(parts.minute);
-    if (minutes < toMinutes(policy.checkInOpen)) throw new TRPCError3({ code: "PRECONDITION_FAILED", message: `Check-in opens at ${policy.checkInOpen} Dhaka time.` });
-    const late = minutes > toMinutes(policy.checkInClose);
-    if (late && !input.explanation?.trim()) throw new TRPCError3({ code: "BAD_REQUEST", message: "Please provide an explanation for this late check-in." });
-    const workDate = todayDhaka(now);
-    const existing = (await db.select().from(attendance).where(and2(eq2(attendance.userId, ctx.user.id), eq2(attendance.workDate, workDate))).limit(1))[0];
-    if (existing?.checkInAt) throw new TRPCError3({ code: "CONFLICT", message: "A check-in has already been recorded for today." });
-    if (existing) await db.update(attendance).set({ status: late ? "late" : "checked_in", checkInAt: now, lateExplanation: input.explanation ?? null }).where(eq2(attendance.id, existing.id));
-    else await db.insert(attendance).values({ userId: ctx.user.id, workDate, status: late ? "late" : "checked_in", checkInAt: now, lateExplanation: input.explanation ?? null });
-    await audit(db, ctx.user, late ? "Late check-in" : "Check-in", "attendance", existing?.id, input.explanation);
-    return { status: late ? "late" : "checked_in", at: now };
+    const res = await rpc(client(ctx), "team_check_in", { p_late_explanation: input.explanation?.trim() || null });
+    return { status: res.status, at: new Date(res.at) };
   }),
   checkOut: activeProcedure.mutation(async ({ ctx }) => {
-    const db = await database();
-    const today = todayDhaka();
-    const row = (await db.select().from(attendance).where(and2(eq2(attendance.userId, ctx.user.id), eq2(attendance.workDate, today))).limit(1))[0];
-    if (!row?.checkInAt) throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Check in before checking out." });
-    if (row.checkOutAt) throw new TRPCError3({ code: "CONFLICT", message: "A check-out has already been recorded." });
-    const now = /* @__PURE__ */ new Date();
-    await db.update(attendance).set({ status: "checked_out", checkOutAt: now }).where(eq2(attendance.id, row.id));
-    await audit(db, ctx.user, "Check-out", "attendance", row.id);
-    return { at: now };
+    const res = await rpc(client(ctx), "team_check_out");
+    return { at: new Date(res.at) };
   }),
   createTask: managerProcedure.input(z2.object({ title: z2.string().min(2).max(240), instructions: z2.string().min(2).max(8e3), assignedTo: z2.number().int().positive(), priority: z2.enum(["low", "normal", "high", "urgent"]), startDate: z2.string().optional(), deadlineAt: z2.string().optional(), expectedResult: z2.string().max(3e3).optional(), acceptanceCriteria: z2.string().max(3e3).optional(), referencesText: z2.string().max(3e3).optional() })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const assignee = (await db.select({ id: users.id, appRole: users.appRole, accountStatus: users.accountStatus }).from(users).where(eq2(users.id, input.assignedTo)).limit(1))[0];
-    if (!assignee || assignee.appRole !== "employee" || assignee.accountStatus !== "active") throw new TRPCError3({ code: "BAD_REQUEST", message: "Choose an active employee." });
+    const sb = client(ctx);
+    const assignee = await uuidOf(sb, "profiles", input.assignedTo);
     const deadline = input.deadlineAt ? new Date(input.deadlineAt) : null;
     if (deadline && Number.isNaN(deadline.getTime())) throw new TRPCError3({ code: "BAD_REQUEST", message: "Invalid deadline." });
-    const [created] = await db.insert(tasks).values({ title: input.title, instructions: input.instructions, assignedTo: input.assignedTo, priority: input.priority, assignmentDate: todayDhaka(), startDate: input.startDate || null, deadlineAt: deadline, expectedResult: input.expectedResult || null, acceptanceCriteria: input.acceptanceCriteria || null, referencesText: input.referencesText || null, createdBy: ctx.user.id });
-    const id = Number(created.insertId);
-    await audit(db, ctx.user, "Task assigned", "task", id, input.title);
-    return { id };
+    const taskUuid = await rpc(sb, "team_create_task", {
+      p_title: input.title,
+      p_description: input.instructions,
+      p_assigned_to: assignee,
+      p_priority: input.priority,
+      p_start_date: input.startDate || null,
+      p_deadline: deadline ? deadline.toISOString() : null,
+      p_expected_result: input.expectedResult || null,
+      p_acceptance_criteria: input.acceptanceCriteria || null,
+      p_reference_links: input.referencesText || null
+    });
+    return { id: await seqOf(sb, "tasks", taskUuid) };
   }),
   acknowledgeTask: activeProcedure.input(z2.object({ id: z2.number().int().positive() })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const task = (await db.select().from(tasks).where(eq2(tasks.id, input.id)).limit(1))[0];
-    if (!task || task.assignedTo !== ctx.user.id) throw new TRPCError3({ code: "NOT_FOUND" });
-    if (task.acknowledgedAt) return { ok: true };
-    await db.update(tasks).set({ acknowledgedAt: /* @__PURE__ */ new Date(), status: "in_progress" }).where(eq2(tasks.id, task.id));
-    await audit(db, ctx.user, "Task acknowledged", "task", task.id, "Receipt acknowledged; not a signature or completion.");
+    const sb = client(ctx);
+    const task = await uuidOf(sb, "tasks", input.id);
+    const { data } = await sb.from("tasks").select("acknowledged_at").eq("id", task).maybeSingle();
+    if (data?.acknowledged_at) return { ok: true };
+    await rpc(sb, "team_acknowledge_task", { task_uuid: task });
     return { ok: true };
   }),
   updateTaskStatus: activeProcedure.input(z2.object({ id: z2.number().int().positive(), status: z2.enum(["in_progress", "blocked"]), note: z2.string().max(2e3).optional() })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const task = (await db.select().from(tasks).where(eq2(tasks.id, input.id)).limit(1))[0];
-    if (!task || task.assignedTo !== ctx.user.id) throw new TRPCError3({ code: "NOT_FOUND" });
-    if (!["in_progress", "blocked"].includes(task.status)) throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Only acknowledged work can be updated." });
-    await db.update(tasks).set({ status: input.status, completionNotes: input.note ?? task.completionNotes }).where(eq2(tasks.id, task.id));
-    await audit(db, ctx.user, input.status === "blocked" ? "Task blocked" : "Task progress updated", "task", task.id, input.note);
+    const sb = client(ctx);
+    await rpc(sb, "team_update_task", { task_uuid: await uuidOf(sb, "tasks", input.id), new_status: input.status, note: input.note ?? null });
     return { ok: true };
   }),
   uploadTaskFile: activeProcedure.input(z2.object({ taskId: z2.number().int().positive(), fileName: z2.string().min(1).max(240), contentType: z2.enum(["application/pdf", "image/png", "image/jpeg", "text/plain", "text/csv"]), base64: z2.string().min(1).max(71e5) })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const task = (await db.select().from(tasks).where(eq2(tasks.id, input.taskId)).limit(1))[0];
-    if (!task || task.assignedTo !== ctx.user.id) throw new TRPCError3({ code: "NOT_FOUND" });
-    const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-180) || "attachment";
+    const sb = client(ctx);
+    const task = await uuidOf(sb, "tasks", input.taskId);
+    const safeName = input.fileName.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-150) || "attachment";
     const bytes = Buffer.from(input.base64, "base64");
     if (bytes.length > 5 * 1024 * 1024 || bytes.length === 0) throw new TRPCError3({ code: "PAYLOAD_TOO_LARGE", message: "Files must be between 1 byte and 5 MB." });
-    const saved = await storagePut(`nexora/tasks/${task.id}/${safeName}`, bytes, input.contentType);
-    const [file] = await db.insert(taskFiles).values({ taskId: task.id, uploadedBy: ctx.user.id, fileName: input.fileName, contentType: input.contentType, storageKey: saved.key, stableUrl: saved.url });
-    await audit(db, ctx.user, "Task evidence uploaded", "task_file", Number(file.insertId), input.fileName);
-    return { ok: true, url: saved.url };
+    const path2 = `${ctx.profileId}/${task}/${Date.now()}-${safeName}`;
+    const up = await sb.storage.from(BUCKET).upload(path2, bytes, { contentType: input.contentType, upsert: false });
+    if (up.error) throw new TRPCError3({ code: "FORBIDDEN", message: up.error.message || "Upload was not permitted." });
+    try {
+      await rpc(sb, "team_register_task_attachment", { p_task_id: task, p_file_name: input.fileName, p_content_type: input.contentType, p_storage_path: path2 });
+    } catch (error) {
+      await sb.storage.from(BUCKET).remove([path2]);
+      throw error;
+    }
+    const { data } = await sb.storage.from(BUCKET).createSignedUrl(path2, 3600);
+    return { ok: true, url: data?.signedUrl ?? "" };
   }),
   submitTask: activeProcedure.input(z2.object({ id: z2.number().int().positive(), notes: z2.string().min(1).max(4e3), evidence: z2.string().max(4e3).optional() })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const task = (await db.select().from(tasks).where(eq2(tasks.id, input.id)).limit(1))[0];
-    if (!task || task.assignedTo !== ctx.user.id) throw new TRPCError3({ code: "NOT_FOUND" });
-    if (!task.acknowledgedAt || !["in_progress", "blocked", "needs_changes"].includes(task.status)) throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Acknowledge the assignment and update its progress before submitting." });
-    await db.update(tasks).set({ status: "submitted", completionNotes: input.notes, attachmentsText: input.evidence || task.attachmentsText }).where(eq2(tasks.id, task.id));
-    await audit(db, ctx.user, "Work submitted", "task", task.id, input.notes);
+    const sb = client(ctx);
+    await rpc(sb, "team_submit_task", { task_uuid: await uuidOf(sb, "tasks", input.id), notes: input.notes, evidence: input.evidence || null });
     return { ok: true };
   }),
   reviewTask: managerProcedure.input(z2.object({ id: z2.number().int().positive(), decision: z2.enum(["approved", "needs_changes"]), note: z2.string().min(1).max(3e3) })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const task = (await db.select().from(tasks).where(eq2(tasks.id, input.id)).limit(1))[0];
-    if (!task || task.status !== "submitted") throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Only submitted work can be reviewed." });
-    if (task.assignedTo === ctx.user.id) throw new TRPCError3({ code: "FORBIDDEN", message: "You cannot approve your own work." });
-    await db.update(tasks).set({ status: input.decision, reviewNote: input.note }).where(eq2(tasks.id, task.id));
-    await audit(db, ctx.user, input.decision === "approved" ? "Task approved" : "Changes requested", "task", task.id, input.note);
+    const sb = client(ctx);
+    await rpc(sb, "team_review_task", { task_uuid: await uuidOf(sb, "tasks", input.id), decision: input.decision === "approved" ? "approved" : "changes_requested", note: input.note });
     return { ok: true };
   }),
   saveDailyReport: activeProcedure.input(z2.object({ dailyPlan: z2.string().min(1).max(5e3), completed: z2.string().min(1).max(5e3), currentWork: z2.string().min(1).max(5e3), unfinished: z2.string().min(1).max(5e3), unfinishedReason: z2.string().min(1).max(5e3), problems: z2.string().min(1).max(5e3), nextWork: z2.string().min(1).max(5e3), evidence: z2.string().max(4e3).optional() })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const workDate = todayDhaka();
-    const existing = (await db.select().from(dailyReports).where(and2(eq2(dailyReports.userId, ctx.user.id), eq2(dailyReports.workDate, workDate))).limit(1))[0];
-    let reportId;
-    if (existing) {
-      await db.update(dailyReports).set(input).where(eq2(dailyReports.id, existing.id));
-      reportId = existing.id;
-    } else {
-      const [created] = await db.insert(dailyReports).values({ userId: ctx.user.id, workDate, ...input });
-      reportId = Number(created.insertId);
-    }
-    await audit(db, ctx.user, existing ? "Daily report updated" : "Daily report submitted", "daily_report", reportId);
+    await rpc(client(ctx), "team_save_daily_report", {
+      p_report_date: todayDhaka(),
+      p_daily_plan: input.dailyPlan,
+      p_completed_work: input.completed,
+      p_current_work: input.currentWork,
+      p_unfinished_work: input.unfinished,
+      p_unfinished_reason: input.unfinishedReason,
+      p_problems: input.problems,
+      p_next_work: input.nextWork,
+      p_evidence: input.evidence ?? null
+    });
     return { ok: true };
   }),
   requestLeave: activeProcedure.input(z2.object({ startDate: z2.string().regex(/^\d{4}-\d{2}-\d{2}$/), endDate: z2.string().regex(/^\d{4}-\d{2}-\d{2}$/), reason: z2.string().max(3e3).optional(), handover: z2.string().max(3e3).optional() })).mutation(async ({ ctx, input }) => {
     if (input.endDate < input.startDate) throw new TRPCError3({ code: "BAD_REQUEST", message: "End date must be on or after start date." });
-    const db = await database();
-    const [created] = await db.insert(leaveRequests).values({ userId: ctx.user.id, startDate: input.startDate, endDate: input.endDate, reason: input.reason || null, handover: input.handover || null });
-    await audit(db, ctx.user, "Leave requested", "leave", Number(created.insertId), `${input.startDate} \u2013 ${input.endDate}`);
+    await rpc(client(ctx), "team_request_leave", { p_type: "general", p_start: input.startDate, p_end: input.endDate, p_reason: input.reason || null, p_handover: input.handover || null });
     return { ok: true };
   }),
   decideLeave: managerProcedure.input(z2.object({ id: z2.number().int().positive(), decision: z2.enum(["approved", "rejected", "escalated"]), note: z2.string().min(1).max(3e3) })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const row = (await db.select().from(leaveRequests).where(eq2(leaveRequests.id, input.id)).limit(1))[0];
-    if (!row || row.status !== "pending") throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "This request is no longer pending." });
-    if (row.userId === ctx.user.id && ctx.user.appRole !== "ceo") throw new TRPCError3({ code: "FORBIDDEN", message: "Managers cannot decide their own leave request." });
-    await db.update(leaveRequests).set({ status: input.decision, decisionNote: input.note, decidedBy: ctx.user.id }).where(eq2(leaveRequests.id, row.id));
-    await audit(db, ctx.user, `Leave ${input.decision}`, "leave", row.id, input.note);
+    const sb = client(ctx);
+    await rpc(sb, "team_decide_leave", { request_uuid: await uuidOf(sb, "leave_requests", input.id), decision: input.decision, note: input.note });
     return { ok: true };
   }),
   postAnnouncement: managerProcedure.input(z2.object({ title: z2.string().min(2).max(240), body: z2.string().min(2).max(6e3), kind: z2.enum(["company", "task_update", "deadline", "notice"]) })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const [created] = await db.insert(announcements).values({ ...input, createdBy: ctx.user.id });
-    await audit(db, ctx.user, "Announcement posted", "announcement", Number(created.insertId), input.title);
+    await rpc(client(ctx), "team_post_announcement", { p_title: input.title, p_content: input.body, p_kind: input.kind });
     return { ok: true };
   }),
   createTeamAccount: ceoSensitiveProcedure.input(z2.object({ email: z2.string().email().max(320), fullName: z2.string().min(1).max(160), appRole: z2.enum(["manager", "employee"]) })).mutation(async ({ ctx, input }) => {
-    const db = await database();
+    const sb = client(ctx);
     const email = input.email.trim().toLowerCase();
     if (ctx.user.email?.toLowerCase() === email) throw new TRPCError3({ code: "BAD_REQUEST", message: "CEO identity cannot be provisioned as staff." });
-    const existing = (await db.select().from(teamAccounts).where(eq2(teamAccounts.email, email)).limit(1))[0];
-    if (existing) throw new TRPCError3({ code: "CONFLICT", message: "This email already has a team account." });
-    const [created] = await db.insert(teamAccounts).values({ email, fullName: input.fullName, appRole: input.appRole, status: "invited", createdBy: ctx.user.id });
-    const accountId = Number(created.insertId);
-    const pendingUser = (await db.select().from(users).where(eq2(users.email, email)).limit(1))[0];
-    if (pendingUser && pendingUser.appRole === "pending") {
-      await db.update(users).set({ appRole: input.appRole, accountStatus: "active" }).where(eq2(users.id, pendingUser.id));
-      await db.update(teamAccounts).set({ status: "active", userId: pendingUser.id }).where(eq2(teamAccounts.id, accountId));
-    }
-    await audit(db, ctx.user, "Team account invited", "team_account", accountId, `${input.appRole}: ${email}`);
+    const { data: existing } = await sb.from("team_invitations").select("id").eq("email", email).in("status", ["pending", "accepted"]).limit(1);
+    if (existing && existing.length) throw new TRPCError3({ code: "CONFLICT", message: "This email already has a team account." });
+    await rpc(sb, "team_create_invitation", { p_email: email, p_full_name: input.fullName, p_role: input.appRole });
     return { ok: true };
   }),
   setTeamStatus: ceoSensitiveProcedure.input(z2.object({ id: z2.number().int().positive(), status: z2.enum(["active", "suspended", "removed"]) })).mutation(async ({ ctx, input }) => {
-    const db = await database();
-    const member = (await db.select().from(teamAccounts).where(eq2(teamAccounts.id, input.id)).limit(1))[0];
-    if (!member) throw new TRPCError3({ code: "NOT_FOUND" });
-    const accountStatus = input.status === "active" ? "active" : "suspended";
-    await db.update(teamAccounts).set({ status: input.status }).where(eq2(teamAccounts.id, member.id));
-    if (member.userId) await db.update(users).set({ accountStatus, appRole: accountStatus === "active" ? member.appRole : "pending" }).where(eq2(users.id, member.userId));
-    await audit(db, ctx.user, `Team account ${input.status}`, "team_account", member.id, member.email);
+    const sb = client(ctx);
+    const { data } = await sb.from("team_invitations").select("id, status, accepted_user_id").eq("seq", input.id).maybeSingle();
+    const inv = data;
+    if (!inv) throw new TRPCError3({ code: "NOT_FOUND" });
+    if (inv.accepted_user_id) {
+      await rpc(sb, "team_set_team_status", { p_profile_id: inv.accepted_user_id, p_account_status: input.status === "removed" ? "deactivated" : input.status });
+    } else if (input.status === "removed") {
+      await rpc(sb, "team_revoke_invitation", { p_invitation_id: inv.id });
+    } else {
+      throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "This person has not signed in yet. Only removal applies until they do." });
+    }
     return { ok: true };
   }),
   updatePolicy: ceoSensitiveProcedure.input(z2.object({ checkInOpen: z2.string().regex(/^\d{2}:\d{2}$/), checkInClose: z2.string().regex(/^\d{2}:\d{2}$/), workStart: z2.string().regex(/^\d{2}:\d{2}$/), workEnd: z2.string().regex(/^\d{2}:\d{2}$/), fridayEnd: z2.string().regex(/^\d{2}:\d{2}$/), weeklyHoliday: z2.literal("Sunday"), annualLeaveDays: z2.literal(20), legalReviewComplete: z2.boolean(), activated: z2.boolean(), legalReviewNote: z2.string().max(3e3) })).mutation(async ({ ctx, input }) => {
+    const toMinutes = (v) => {
+      const [h, m] = v.split(":").map(Number);
+      return h * 60 + m;
+    };
     if (toMinutes(input.checkInClose) <= toMinutes(input.checkInOpen) || toMinutes(input.workEnd) <= toMinutes(input.workStart)) throw new TRPCError3({ code: "BAD_REQUEST", message: "Schedule times are invalid." });
     if (input.activated && (!input.legalReviewComplete || input.legalReviewNote.trim().length < 20)) throw new TRPCError3({ code: "PRECONDITION_FAILED", message: "Record the completed Bangladesh-law review and its reference before activating attendance." });
     if (input.legalReviewComplete && input.legalReviewNote.trim().length < 20) throw new TRPCError3({ code: "BAD_REQUEST", message: "Enter a review date or reference and confirmation (at least 20 characters)." });
-    const db = await database();
-    const value = JSON.stringify({ ...input, timezone: "Asia/Dhaka" });
-    const existing = (await db.select().from(systemSettings).where(eq2(systemSettings.key, "operations")).limit(1))[0];
-    if (existing) await db.update(systemSettings).set({ value, updatedBy: ctx.user.id }).where(eq2(systemSettings.key, "operations"));
-    else await db.insert(systemSettings).values({ key: "operations", value, updatedBy: ctx.user.id });
-    await audit(db, ctx.user, "Work schedule / policy updated", "system_settings", void 0, `Activation: ${input.activated}; legal review: ${input.legalReviewComplete}. ${input.legalReviewNote}`);
+    await rpc(client(ctx), "team_update_settings", { p_value: { ...input, timezone: "Asia/Dhaka" } });
     return { ok: true };
   })
 });
@@ -1074,19 +1126,21 @@ async function authenticateSupabaseRequest(req) {
   });
   const { data: { user }, error: userError } = await supabase.auth.getUser(token);
   if (userError || !user) return null;
-  const { data: profile, error: profileError } = await supabase.from("profiles").select("id, full_name, email, role, account_status").eq("id", user.id).maybeSingle();
+  const { data: profile, error: profileError } = await supabase.from("profiles").select("id, seq, full_name, email, role, account_status").eq("id", user.id).maybeSingle();
   if (profileError || !profile) return null;
-  return { user, profile, token };
+  return { user, profile, token, client: supabase };
 }
 
 // server/_core/context.ts
 async function createContext(opts) {
   let user = null;
+  let sb = null;
+  let profileId = null;
   try {
     const supabase = await authenticateSupabaseRequest(opts.req);
     if (supabase) {
       user = {
-        id: 0,
+        id: Number(supabase.profile.seq),
         openId: supabase.profile.id,
         name: supabase.profile.full_name,
         email: supabase.profile.email ?? supabase.user.email ?? null,
@@ -1099,6 +1153,8 @@ async function createContext(opts) {
         lastSignedIn: /* @__PURE__ */ new Date(),
         sessionIssuedAt: /* @__PURE__ */ new Date()
       };
+      sb = supabase.client;
+      profileId = supabase.profile.id;
     }
   } catch (error) {
     user = null;
@@ -1106,7 +1162,9 @@ async function createContext(opts) {
   return {
     req: opts.req,
     res: opts.res,
-    user
+    user,
+    sb,
+    profileId
   };
 }
 
